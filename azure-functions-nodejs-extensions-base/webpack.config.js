@@ -48,6 +48,19 @@ module.exports = (_env, argv) => {
     const esmConfig = {
         ...commonConfig,
         experiments: { outputModule: true },
+        module: {
+            ...commonConfig.module,
+            rules: [
+                {
+                    test: /\.tsx?$/,
+                    loader: 'ts-loader',
+                    options: {
+                        transpileOnly: true,
+                        compilerOptions: { module: 'esnext' },
+                    },
+                },
+            ],
+        },
         output: {
             path: `${__dirname}/dist/`,
             filename: isDevMode ? 'azure-functions-extensions-base.mjs' : 'azure-functions-extensions-base.min.mjs',
