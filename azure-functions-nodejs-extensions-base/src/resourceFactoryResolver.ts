@@ -1,12 +1,39 @@
 // Copyright (c) .NET Foundation. All rights reserved.
 // Licensed under the MIT License.
 
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import { ModelBindingData, ResourceFactory } from '../types';
 
 const resourceFactoriesKey = Symbol.for('@azure/functions-extensions-base/resourceFactories');
 const globalRegistry = globalThis as typeof globalThis & {
     [resourceFactoriesKey]?: Map<string, ResourceFactory>;
 };
+
+const baseDistFile = /[\\/]@azure[\\/]functions-extensions-base[\\/]dist[\\/][^\\/]+\.js$/;
+
+interface LoadedResolver {
+    resourceFactories?: unknown;
+    hasResourceFactory(resourceType: string): boolean;
+    createClient(resourceType: string, modelBindingData: ModelBindingData | ModelBindingData[]): unknown;
+}
+
+// Copies of base older than 0.3.1 keep factories in a private map, reachable only through Node's module cache.
+// Copies that share the global map are skipped, so newer copies never query each other.
+function findLegacyResolver(resourceType: string, sharedFactories: unknown): LoadedResolver | undefined {
+    const moduleCache = createRequire(join(process.cwd(), 'index.js')).cache;
+    for (const loaded of Object.values(moduleCache)) {
+        if (!loaded || !baseDistFile.test(loaded.filename)) {
+            continue;
+        }
+        const exported = loaded.exports as { ResourceFactoryResolver?: { getInstance?: () => LoadedResolver } };
+        const resolver = exported.ResourceFactoryResolver?.getInstance?.();
+        if (resolver && resolver.resourceFactories !== sharedFactories && resolver.hasResourceFactory(resourceType)) {
+            return resolver;
+        }
+    }
+    return undefined;
+}
 
 export class ResourceFactoryResolver {
     private static instance: ResourceFactoryResolver;
@@ -52,12 +79,16 @@ export class ResourceFactoryResolver {
      */
     createClient(resourceType: string, modelBindingData: ModelBindingData | ModelBindingData[]): unknown {
         const resourceFactory = this.resourceFactories.get(resourceType);
-        if (!resourceFactory) {
-            throw new Error(
-                `Factory for type "${resourceType}" is not registered. Register a factory implementation before creating clients.`
-            );
+        if (resourceFactory) {
+            return resourceFactory(modelBindingData);
         }
-        return resourceFactory(modelBindingData);
+        const legacyResolver = findLegacyResolver(resourceType, this.resourceFactories);
+        if (legacyResolver) {
+            return legacyResolver.createClient(resourceType, modelBindingData);
+        }
+        throw new Error(
+            `Factory for type "${resourceType}" is not registered. Register a factory implementation before creating clients.`
+        );
     }
 
     /**
@@ -67,6 +98,9 @@ export class ResourceFactoryResolver {
      * @returns A boolean indicating whether a resource factory of the specified type exists.
      */
     hasResourceFactory(resourceType: string): boolean {
-        return this.resourceFactories.has(resourceType);
+        return (
+            this.resourceFactories.has(resourceType) ||
+            findLegacyResolver(resourceType, this.resourceFactories) !== undefined
+        );
     }
 }

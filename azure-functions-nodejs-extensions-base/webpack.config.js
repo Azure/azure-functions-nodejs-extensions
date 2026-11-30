@@ -15,6 +15,7 @@ module.exports = (_env, argv) => {
             parser: {
                 javascript: {
                     commonjsMagicComments: true,
+                    createRequire: false,
                 },
             },
             rules: [
