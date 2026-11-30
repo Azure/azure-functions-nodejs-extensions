@@ -3,15 +3,20 @@
 
 import { ModelBindingData, ResourceFactory } from '../types';
 
+const resourceFactoriesKey = Symbol.for('@azure/functions-extensions-base/resourceFactories');
+const globalRegistry = globalThis as typeof globalThis & {
+    [resourceFactoriesKey]?: Map<string, ResourceFactory>;
+};
+
 export class ResourceFactoryResolver {
     private static instance: ResourceFactoryResolver;
-    private resourceFactories: Map<string, ResourceFactory> = new Map();
+    private resourceFactories: Map<string, ResourceFactory>;
 
     /**
      * Private constructor to enforce singleton pattern
      */
     private constructor() {
-        // Initialize as needed
+        this.resourceFactories = globalRegistry[resourceFactoriesKey] ??= new Map<string, ResourceFactory>();
     }
 
     /**

@@ -5,17 +5,39 @@ import { expect } from 'chai';
 import { ResourceFactoryResolver } from '../src/resourceFactoryResolver';
 import { ModelBindingData, ResourceFactory } from '../types';
 
+const resourceFactoriesKey = Symbol.for('@azure/functions-extensions-base/resourceFactories');
+const globalRegistry = globalThis as typeof globalThis & {
+    [resourceFactoriesKey]?: Map<string, ResourceFactory>;
+};
+
 describe('ResourceFactoryResolver - Advanced Tests', () => {
     let resolver: ResourceFactoryResolver;
 
     beforeEach(() => {
-        // Reset the singleton instance between tests
-        // Note: This approach is only for testing - normally singletons shouldn't be reset
-        const instanceKey = 'instance';
-        Reflect.set(ResourceFactoryResolver, instanceKey, undefined);
-
-        // Get a fresh instance
+        globalRegistry[resourceFactoriesKey]?.clear();
+        Reflect.set(ResourceFactoryResolver, 'instance', undefined);
         resolver = ResourceFactoryResolver.getInstance();
+    });
+
+    it('shares factory registrations across separately loaded copies of the resolver', () => {
+        const resourceType = 'AzureServiceBusReceivedMessage';
+        const client = { body: 'test message' };
+        const modulePath = require.resolve('../src/resourceFactoryResolver');
+        const originalModule = require.cache[modulePath];
+        delete require.cache[modulePath];
+
+        try {
+            const secondModule = module.require(modulePath) as typeof import('../src/resourceFactoryResolver');
+            const secondResolver = secondModule.ResourceFactoryResolver.getInstance();
+            expect(secondResolver).not.to.equal(resolver);
+
+            resolver.registerResourceFactory(resourceType, () => client);
+
+            expect(secondResolver.createClient(resourceType, {})).to.equal(client);
+            expect(secondResolver.hasResourceFactory(resourceType)).to.be.true;
+        } finally {
+            require.cache[modulePath] = originalModule;
+        }
     });
 
     describe('Complex interaction scenarios', () => {
