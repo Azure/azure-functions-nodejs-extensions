@@ -2,20 +2,79 @@
 // Licensed under the MIT License.
 
 import { expect } from 'chai';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { ResourceFactoryResolver } from '../src/resourceFactoryResolver';
 import { ModelBindingData, ResourceFactory } from '../types';
+
+const resourceFactoriesKey = Symbol.for('@azure/functions-extensions-base/resourceFactories');
+const globalRegistry = globalThis as typeof globalThis & {
+    [resourceFactoriesKey]?: Map<string, ResourceFactory>;
+};
 
 describe('ResourceFactoryResolver - Advanced Tests', () => {
     let resolver: ResourceFactoryResolver;
 
     beforeEach(() => {
-        // Reset the singleton instance between tests
-        // Note: This approach is only for testing - normally singletons shouldn't be reset
-        const instanceKey = 'instance';
-        Reflect.set(ResourceFactoryResolver, instanceKey, undefined);
-
-        // Get a fresh instance
+        globalRegistry[resourceFactoriesKey]?.clear();
+        Reflect.set(ResourceFactoryResolver, 'instance', undefined);
         resolver = ResourceFactoryResolver.getInstance();
+    });
+
+    it('shares factory registrations across separately loaded copies of the resolver', () => {
+        const resourceType = 'AzureServiceBusReceivedMessage';
+        const client = { body: 'test message' };
+        const modulePath = require.resolve('../src/resourceFactoryResolver');
+        const originalModule = require.cache[modulePath];
+        delete require.cache[modulePath];
+
+        try {
+            const secondModule = module.require(modulePath) as typeof import('../src/resourceFactoryResolver');
+            const secondResolver = secondModule.ResourceFactoryResolver.getInstance();
+            expect(secondResolver).not.to.equal(resolver);
+
+            resolver.registerResourceFactory(resourceType, () => client);
+
+            expect(secondResolver.createClient(resourceType, {})).to.equal(client);
+            expect(secondResolver.hasResourceFactory(resourceType)).to.be.true;
+        } finally {
+            require.cache[modulePath] = originalModule;
+        }
+    });
+
+    it('creates clients from factories registered in a loaded copy of base older than 0.3.1', () => {
+        const appDir = mkdtempSync(join(tmpdir(), 'legacy-base-'));
+        const distDir = join(appDir, 'node_modules', '@azure', 'functions-extensions-base', 'dist');
+        const legacyPath = join(distDir, 'azure-functions-extensions-base.js');
+        mkdirSync(distDir, { recursive: true });
+        writeFileSync(
+            legacyPath,
+            `class ResourceFactoryResolver {
+                constructor() { this.resourceFactories = new Map(); }
+                static getInstance() { return (this.instance ??= new ResourceFactoryResolver()); }
+                registerResourceFactory(type, factory) { this.resourceFactories.set(type, factory); }
+                createClient(type, data) { return this.resourceFactories.get(type)(data); }
+                hasResourceFactory(type) { return this.resourceFactories.has(type); }
+            }
+            exports.ResourceFactoryResolver = ResourceFactoryResolver;`
+        );
+
+        try {
+            const legacy = module.require(legacyPath) as typeof import('../src/resourceFactoryResolver');
+            legacy.ResourceFactoryResolver.getInstance().registerResourceFactory('LegacyType', (data) => ({ data }));
+
+            expect(resolver.hasResourceFactory('LegacyType')).to.be.true;
+            expect(resolver.createClient('LegacyType', { source: 'legacy' })).to.deep.equal({
+                data: { source: 'legacy' },
+            });
+            expect(() => resolver.createClient('MissingType', {})).to.throw(
+                'Factory for type "MissingType" is not registered'
+            );
+        } finally {
+            delete require.cache[legacyPath];
+            rmSync(appDir, { recursive: true, force: true });
+        }
     });
 
     describe('Complex interaction scenarios', () => {
